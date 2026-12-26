@@ -2,7 +2,7 @@
 
 Aplicación web para localizar cajeros automáticos a partir de datos geográficos abiertos de OpenStreetMap. Permitirá consultar los cajeros almacenados en una base de datos, filtrar los resultados y ver su ubicación en un mapa interactivo.
 
-**Estado:** fase inicial de diseño. Todavía no hay una aplicación ejecutable, conexión con la API ni base de datos creada.
+**Estado:** estructura PHP inicial ejecutable. La página de inicio muestra el estado del fichero local, sin descargar ni interpretar datos. La conexión con la API, MySQL, el buscador y el mapa siguen pendientes.
 
 ## Alcance
 
@@ -54,7 +54,7 @@ Navegador -> controlador PHP -> repositorio PDO -> MySQL
 - **Negocio:** servicio que descarga, valida, transforma e importa los datos.
 - **Acceso a datos:** repositorios que contienen las consultas SQL mediante PDO.
 
-Estructura de carpetas propuesta (todavía no creada):
+Estructura de carpetas (las migraciones se añadirán en el siguiente avance):
 
 ```text
 ATM-Finder/
@@ -67,6 +67,7 @@ ATM-Finder/
 ├── configuracion/        # Conexión y ajustes
 ├── migraciones/          # SQL versionado por Flyway
 ├── storage/              # JSON local, fuera del directorio público
+├── pruebas/              # Pruebas PHP
 └── README.md
 ```
 
@@ -99,7 +100,7 @@ Se conservará el último fichero válido cuando una descarga falle. Las búsque
 ## Hoja de ruta
 
 - [x] Definir el alcance, el origen de datos y la arquitectura.
-- [ ] Crear la estructura PHP y la configuración local.
+- [x] Crear la estructura PHP y la configuración local.
 - [ ] Configurar MySQL, PDO y migraciones Flyway.
 - [ ] Conectar con Overpass API y almacenar el JSON.
 - [ ] Validar e importar los datos sin duplicados.
@@ -109,7 +110,27 @@ Se conservará el último fichero válido cuando una descarga falle. Las búsque
 - [ ] Probar errores, deduplicación, filtros y funcionamiento integrado.
 - [ ] Documentar la instalación, configuración y ejecución.
 
-Las instrucciones de instalación se añadirán cuando exista una implementación que se pueda ejecutar.
+## Ejecución local de la estructura inicial
+
+Requiere PHP 8.2 o superior. Desde la raíz del proyecto:
+
+```bash
+php -S 127.0.0.1:8000 -t publico
+```
+
+Abrir http://127.0.0.1:8000/ en el navegador. El servidor integrado de PHP es solo para desarrollo local; no exponerlo a Internet. Configurar siempre `publico/` como raíz web. La configuración, el código interno y `storage/` permanecen fuera de ella.
+
+El punto de entrada `publico/index.php` crea el repositorio de ficheros, el servicio y el controlador. El controlador carga la vista con el estado del fichero local. Por ahora admite GET y HEAD, sin acciones de escritura. Detectar un fichero existente no implica que su contenido sea válido.
+
+`configuracion/ajustes.php` define la ruta privada del JSON. Git conserva la carpeta `storage/` vacía e ignora sus ficheros locales. La plantilla `.env.example` reserva variables para MySQL, todavía no utilizadas ni cargadas por PHP; no contiene una contraseña.
+
+Pruebas de la estructura (sin base de datos ni acceso a Internet):
+
+```bash
+php pruebas/estructura.php
+```
+
+Las pruebas comprueban los estados de fichero presente y ausente con datos sintéticos temporales. Las instrucciones de MySQL, Flyway e importación se añadirán cuando estén implementados.
 
 ## Datos y atribución
 
