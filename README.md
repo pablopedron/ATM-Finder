@@ -2,7 +2,7 @@
 
 Aplicación web para localizar cajeros automáticos a partir de datos geográficos abiertos de OpenStreetMap. Permitirá consultar los cajeros almacenados en una base de datos, filtrar los resultados y ver su ubicación en un mapa interactivo.
 
-**Estado:** estructura PHP inicial ejecutable. La página de inicio muestra el estado del fichero local, sin descargar ni interpretar datos. La conexión con la API, MySQL, el buscador y el mapa siguen pendientes.
+**Estado:** estructura PHP inicial, configuración PDO y primera migración MySQL/Flyway disponibles. La página todavía muestra el estado del fichero local sin descargar ni importar datos. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
 
 ## Alcance
 
@@ -54,7 +54,7 @@ Navegador -> controlador PHP -> repositorio PDO -> MySQL
 - **Negocio:** servicio que descarga, valida, transforma e importa los datos.
 - **Acceso a datos:** repositorios que contienen las consultas SQL mediante PDO.
 
-Estructura de carpetas (las migraciones se añadirán en el siguiente avance):
+Estructura de carpetas:
 
 ```text
 ATM-Finder/
@@ -71,11 +71,11 @@ ATM-Finder/
 └── README.md
 ```
 
-## Modelo relacional provisional
+## Modelo relacional
 
-Se prevén dos tablas:
+La migración inicial define dos tablas:
 
-| Tabla | Campos principales previstos |
+| Tabla | Campos principales |
 | --- | --- |
 | importaciones | id (PK), fecha, estado, nombre_fichero, procesados, guardados, omitidos |
 | cajeros | id (PK), tipo_osm, id_osm, operador, direccion, latitud, longitud, accesibilidad, comision, horario, id_importacion (FK) |
@@ -84,7 +84,7 @@ Relación: una importación puede ser la última importación válida de muchos 
 
 La restricción `UNIQUE (tipo_osm, id_osm)` impedirá guardar dos veces el mismo objeto OSM. Si un cajero ya existe, se actualizarán sus datos en lugar de insertar otro registro. Esto no identifica posibles objetos distintos de OSM que representen un mismo cajero físico.
 
-Las tablas se crearán mediante migraciones Flyway (por ejemplo, `V1__crear_tablas.sql`). Los cambios posteriores tendrán su propia versión.
+Las tablas se definen en `migraciones/V1__crear_tablas.sql`. Se usan InnoDB, claves foráneas, coordenadas decimales y restricciones de rango. Las etiquetas opcionales admiten NULL. Los cambios posteriores tendrán su propia versión; no modificar una migración ya aplicada.
 
 ## Gestión de errores y seguridad
 
@@ -101,7 +101,7 @@ Se conservará el último fichero válido cuando una descarga falle. Las búsque
 
 - [x] Definir el alcance, el origen de datos y la arquitectura.
 - [x] Crear la estructura PHP y la configuración local.
-- [ ] Configurar MySQL, PDO y migraciones Flyway.
+- [x] Configurar MySQL, PDO y migraciones Flyway (ejecución integrada pendiente de verificar).
 - [ ] Conectar con Overpass API y almacenar el JSON.
 - [ ] Validar e importar los datos sin duplicados.
 - [ ] Implementar el buscador con filtros y consultas parametrizadas.
@@ -122,7 +122,7 @@ Abrir http://127.0.0.1:8000/ en el navegador. El servidor integrado de PHP es so
 
 El punto de entrada `publico/index.php` crea el repositorio de ficheros, el servicio y el controlador. El controlador carga la vista con el estado del fichero local. Por ahora admite GET y HEAD, sin acciones de escritura. Detectar un fichero existente no implica que su contenido sea válido.
 
-`configuracion/ajustes.php` define la ruta privada del JSON. Git conserva la carpeta `storage/` vacía e ignora sus ficheros locales. La plantilla `.env.example` reserva variables para MySQL, todavía no utilizadas ni cargadas por PHP; no contiene una contraseña.
+`configuracion/ajustes.php` define la ruta privada del JSON. Git conserva la carpeta `storage/` vacía e ignora sus ficheros locales. La plantilla `.env.example` define variables para MySQL sin contraseñas. PHP lee las variables del entorno, no el fichero directamente; la conexión se utilizará en los próximos hitos.
 
 Pruebas de la estructura (sin base de datos ni acceso a Internet):
 
@@ -130,7 +130,40 @@ Pruebas de la estructura (sin base de datos ni acceso a Internet):
 php pruebas/estructura.php
 ```
 
-Las pruebas comprueban los estados de fichero presente y ausente con datos sintéticos temporales. Las instrucciones de MySQL, Flyway e importación se añadirán cuando estén implementados.
+Las pruebas comprueban los estados de fichero presente y ausente con datos sintéticos temporales. Las instrucciones de importación se añadirán cuando esté implementada.
+
+## MySQL y Flyway en desarrollo local
+
+Requiere Docker Compose v2 y PHP con la extensión `pdo_mysql` para conectar desde el ordenador. Desde la raíz, en una terminal Bash:
+
+```bash
+cp .env.example .env
+```
+
+Edita `.env` y asigna dos contraseñas locales distintas (puedes generar cada una con `openssl rand -hex 24`). No compartas ni subas ese fichero. Conserva el usuario no root y el nombre de base de datos de ejemplo. El puerto local 3307 evita conflictos con otros MySQL; puede cambiarse en `DB_PORT`.
+
+```bash
+docker compose up -d --wait mysql
+docker compose run --rm flyway migrate
+docker compose run --rm flyway info
+docker compose run --rm flyway validate
+```
+
+Flyway ejecuta la migración V1 y mantiene su historial en `flyway_schema_history`. Repetir `migrate` no debe volver a crear las tablas. El usuario local de la aplicación y Flyway comparten permisos sobre la base de desarrollo, no sobre el servidor completo. El puerto MySQL solo se publica en la interfaz local. La conexión JDBC sin TLS y la recuperación de clave pública se permiten únicamente en esta red local de Compose. La imagen Flyway usa la etiqueta móvil latest; conviene fijar una versión comprobada tras validar el entorno.
+
+Para verificar la conexión PDO, exporta las variables de tu propio fichero local (con valores compatibles con Bash) y ejecuta:
+
+```bash
+set -a
+. ./.env
+set +a
+php pruebas/base_datos.php --integracion
+php -S 127.0.0.1:8000 -t publico
+```
+
+`configuracion/conexion.php` crea una conexión PDO cuando se solicita, con excepciones, UTF-8 y consultas preparadas nativas. La página inicial todavía no necesita conectarse. Las pruebas sin MySQL se ejecutan con `php pruebas/base_datos.php` y validan la configuración con valores sintéticos. La opción de integración comprueba las tablas y el historial mediante una consulta parametrizada; requiere que Flyway haya terminado.
+
+Para detener los contenedores: `docker compose down`. El volumen conserva los datos; no usar `down -v` salvo que se quiera borrarlos. No se han ejecutado MySQL ni Flyway en el entorno de este avance.
 
 ## Datos y atribución
 
