@@ -2,7 +2,7 @@
 
 Aplicación web para localizar cajeros automáticos a partir de datos geográficos abiertos de OpenStreetMap. Permitirá consultar los cajeros almacenados en una base de datos, filtrar los resultados y ver su ubicación en un mapa interactivo.
 
-**Estado:** estructura PHP inicial, configuración PDO y primera migración MySQL/Flyway disponibles. La página todavía muestra el estado del fichero local sin descargar ni importar datos. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
+**Estado:** estructura PHP inicial, configuración PDO, primera migración MySQL/Flyway y cliente HTTP de Overpass disponibles. El cliente se puede invocar desde una prueba de consola, pero la página todavía no descarga, guarda ni importa datos. La conexión HTTP real está pendiente de verificar. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
 
 ## Alcance
 
@@ -26,11 +26,11 @@ No se gestionarán cuentas bancarias, tarjetas, pagos ni datos personales. No se
 | Leaflet | Biblioteca de mapas interactivos, sin framework de desarrollo |
 | Docker Compose | Entorno local para MySQL y Flyway |
 
-La interfaz será sencilla: un buscador, un listado, un mapa y una acción de importación.
+La interfaz será sencilla: un buscador, un listado, un mapa y una acción de importación. Leaflet es una biblioteca de mapas, no un framework de desarrollo; conviene confirmar su aceptación con el profesor.
 
 ## Origen de los datos
 
-Se utilizará [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API) para consultar objetos de OpenStreetMap etiquetados con `amenity=atm`, mediante un área geográfica limitada. Se seleccionará una instancia que permita este uso y se respetarán sus límites, tiempos de espera y condiciones.
+Se utilizará [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API) para consultar objetos de OpenStreetMap etiquetados con `amenity=atm`, mediante un área geográfica limitada. Se usa la instancia pública `https://overpass-api.de/api/interpreter` con una consulta pequeña y límites conservadores. No se repiten peticiones automáticamente; consultar las [condiciones y límites de la instancia](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html).
 
 La respuesta JSON contiene un array `elements`. Cada objeto tiene un `type` y un `id`; los nodos incluyen coordenadas `lat` y `lon`. Para vías y relaciones se solicitará un centro representativo cuando esté disponible. La combinación de tipo e identificador identifica un objeto de OSM.
 
@@ -102,7 +102,8 @@ Se conservará el último fichero válido cuando una descarga falle. Las búsque
 - [x] Definir el alcance, el origen de datos y la arquitectura.
 - [x] Crear la estructura PHP y la configuración local.
 - [x] Configurar MySQL, PDO y migraciones Flyway (ejecución integrada pendiente de verificar).
-- [ ] Conectar con Overpass API y almacenar el JSON.
+- [x] Implementar el cliente HTTP de Overpass API (petición real pendiente de verificar).
+- [ ] Almacenar el JSON local de forma segura.
 - [ ] Validar e importar los datos sin duplicados.
 - [ ] Implementar el buscador con filtros y consultas parametrizadas.
 - [ ] Crear la interfaz y el mapa con los resultados filtrados.
@@ -122,7 +123,7 @@ Abrir http://127.0.0.1:8000/ en el navegador. El servidor integrado de PHP es so
 
 El punto de entrada `publico/index.php` crea el repositorio de ficheros, el servicio y el controlador. El controlador carga la vista con el estado del fichero local. Por ahora admite GET y HEAD, sin acciones de escritura. Detectar un fichero existente no implica que su contenido sea válido.
 
-`configuracion/ajustes.php` define la ruta privada del JSON. Git conserva la carpeta `storage/` vacía e ignora sus ficheros locales. La plantilla `.env.example` define variables para MySQL sin contraseñas. PHP lee las variables del entorno, no el fichero directamente; la conexión se utilizará en los próximos hitos.
+`configuracion/ajustes.php` define la ruta privada del JSON y la zona geográfica para Overpass. Git conserva la carpeta `storage/` vacía e ignora sus ficheros locales. La plantilla `.env.example` define variables para MySQL sin contraseñas. PHP lee las variables del entorno, no el fichero directamente; la conexión se utilizará en los próximos hitos.
 
 Pruebas de la estructura (sin base de datos ni acceso a Internet):
 
@@ -131,6 +132,36 @@ php pruebas/estructura.php
 ```
 
 Las pruebas comprueban los estados de fichero presente y ausente con datos sintéticos temporales. Las instrucciones de importación se añadirán cuando esté implementada.
+
+## Cliente HTTP de Overpass
+
+`src/Servicios/ClienteOverpass.php` construye la consulta y devuelve el cuerpo recibido como una cadena. La URL HTTPS es fija y no se admiten redirecciones ni URLs proporcionadas por el usuario. La configuración `OVERPASS_ZONA` contiene cuatro coordenadas en orden sur, oeste, norte y este. Se comprueba su formato, rango, orden y tamaño máximo de 0,25 grados por lado.
+
+La zona inicial es un rectángulo de ejemplo en Valencia (no el límite administrativo exacto):
+
+```overpass
+[out:json][timeout:25][maxsize:33554432];
+nwr["amenity"="atm"](39.40,-0.45,39.53,-0.30);
+out body center;
+```
+
+La consulta incluye nodos, vías y relaciones. Solicita etiquetas y coordenadas o un centro representativo. El cliente utiliza POST con el parámetro `data`, verificación TLS, 5 segundos para conectar y 35 segundos como límite total. Overpass recibe un límite de ejecución de 25 segundos y 32 MiB de memoria; el cliente corta la recepción si supera 2 MiB descomprimidos. Los errores de conexión, respuestas HTTP distintas de 200 y respuestas vacías o sin tipo JSON generan una excepción. No hay reintentos automáticos.
+
+Para cambiar el rectángulo, configurar `OVERPASS_ZONA` en el entorno (la plantilla `.env.example` incluye el ejemplo). El cliente aún no está conectado al controlador web, ni escribe ficheros ni usa MySQL. Un HTTP 200 con tipo JSON no garantiza que el contenido sea válido o completo: antes de guardarlo se deberá verificar su estructura y rechazar errores parciales señalados por Overpass.
+
+Pruebas locales sin red:
+
+```bash
+php pruebas/overpass.php
+```
+
+Comprueban la consulta de Valencia, una zona alternativa y el rechazo de coordenadas inválidas. Para hacer una única petición real de diagnóstico, instalar la extensión cURL de PHP y ejecutar:
+
+```bash
+php pruebas/overpass.php --real
+```
+
+La prueba solo muestra el tamaño de la respuesta, no guarda el JSON. No ejecutarla repetidamente. Si falla por saturación, esperar antes de volver a probar. La ejecución local sin red se ha comprobado con PHP 8.4; la petición real no pudo realizarse por falta de la extensión cURL en ese entorno.
 
 ## MySQL y Flyway en desarrollo local
 
