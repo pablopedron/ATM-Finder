@@ -2,7 +2,7 @@
 
 Aplicación web para localizar cajeros automáticos a partir de datos geográficos abiertos de OpenStreetMap. Permitirá consultar los cajeros almacenados en una base de datos, filtrar los resultados y ver su ubicación en un mapa interactivo.
 
-**Estado:** estructura PHP inicial, configuración PDO, primera migración MySQL/Flyway y cliente HTTP de Overpass disponibles. El cliente se puede invocar desde una prueba de consola, pero la página todavía no descarga, guarda ni importa datos. La conexión HTTP real está pendiente de verificar. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
+**Estado:** estructura PHP inicial, configuración PDO, primera migración MySQL/Flyway cliente HTTP de Overpass y almacenamiento local con registro de descargas disponibles. La descarga se inicia desde consola; la página todavía no realiza importaciones ni búsquedas en MySQL. La conexión HTTP real está pendiente de verificar. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
 
 ## Alcance
 
@@ -95,7 +95,7 @@ Se prevén, como mínimo, cuatro bloques `try/catch` con responsabilidades reale
 3. Gestionar errores de interpretación del JSON y validación de su estructura.
 4. Gestionar errores de importación en MySQL y revertir la transacción si falla.
 
-Se conservará el último fichero válido cuando una descarga falle. Las búsquedas usarán consultas preparadas, validación de entradas y escape de salidas HTML y del contenido del mapa. La importación se realizará por POST y con protección CSRF, sin aceptar direcciones de API arbitrarias. Los secretos y ficheros locales se excluirán de Git; se proporcionará una configuración de ejemplo sin credenciales reales.
+Se conservará el último fichero válido cuando una descarga falle. Las búsquedas usarán consultas preparadas, validación de entradas y escape de salidas HTML y del contenido del mapa. La futura acción web de importación se realizará por POST y con protección CSRF, sin aceptar direcciones de API arbitrarias. Los secretos y ficheros locales se excluirán de Git; se proporcionará una configuración de ejemplo sin credenciales reales.
 
 ## Hoja de ruta
 
@@ -103,7 +103,7 @@ Se conservará el último fichero válido cuando una descarga falle. Las búsque
 - [x] Crear la estructura PHP y la configuración local.
 - [x] Configurar MySQL, PDO y migraciones Flyway (ejecución integrada pendiente de verificar).
 - [x] Implementar el cliente HTTP de Overpass API (petición real pendiente de verificar).
-- [ ] Almacenar el JSON local de forma segura.
+- [x] Almacenar el JSON local de forma segura (pruebas locales con datos sintéticos; descarga y registro reales pendientes).
 - [ ] Validar e importar los datos sin duplicados.
 - [ ] Implementar el buscador con filtros y consultas parametrizadas.
 - [ ] Crear la interfaz y el mapa con los resultados filtrados.
@@ -123,7 +123,7 @@ Abrir http://127.0.0.1:8000/ en el navegador. El servidor integrado de PHP es so
 
 El punto de entrada `publico/index.php` crea el repositorio de ficheros, el servicio y el controlador. El controlador carga la vista con el estado del fichero local. Por ahora admite GET y HEAD, sin acciones de escritura. Detectar un fichero existente no implica que su contenido sea válido.
 
-`configuracion/ajustes.php` define la ruta privada del JSON y la zona geográfica para Overpass. Git conserva la carpeta `storage/` vacía e ignora sus ficheros locales. La plantilla `.env.example` define variables para MySQL sin contraseñas. PHP lee las variables del entorno, no el fichero directamente; la conexión se utilizará en los próximos hitos.
+`configuracion/ajustes.php` define la ruta privada del JSON y la zona geográfica para Overpass. Git conserva la carpeta `storage/` vacía e ignora sus ficheros locales. La plantilla `.env.example` define variables para MySQL sin contraseñas. PHP lee las variables del entorno, no el fichero directamente; la conexión se utiliza desde el comando de descarga.
 
 Pruebas de la estructura (sin base de datos ni acceso a Internet):
 
@@ -147,7 +147,7 @@ out body center;
 
 La consulta incluye nodos, vías y relaciones. Solicita etiquetas y coordenadas o un centro representativo. El cliente utiliza POST con el parámetro `data`, verificación TLS, 5 segundos para conectar y 35 segundos como límite total. Overpass recibe un límite de ejecución de 25 segundos y 32 MiB de memoria; el cliente corta la recepción si supera 2 MiB descomprimidos. Los errores de conexión, respuestas HTTP distintas de 200 y respuestas vacías o sin tipo JSON generan una excepción. No hay reintentos automáticos.
 
-Para cambiar el rectángulo, configurar `OVERPASS_ZONA` en el entorno (la plantilla `.env.example` incluye el ejemplo). El cliente aún no está conectado al controlador web, ni escribe ficheros ni usa MySQL. Un HTTP 200 con tipo JSON no garantiza que el contenido sea válido o completo: antes de guardarlo se deberá verificar su estructura y rechazar errores parciales señalados por Overpass.
+Para cambiar el rectángulo, configurar `OVERPASS_ZONA` en el entorno (la plantilla `.env.example` incluye el ejemplo). El cliente HTTP no escribe ficheros ni usa MySQL directamente: el servicio de descarga coordina estas operaciones. Un HTTP 200 con tipo JSON no garantiza que el contenido sea válido o completo; el servicio verifica su estructura básica y rechaza respuestas con `remark`.
 
 Pruebas locales sin red:
 
@@ -162,6 +162,30 @@ php pruebas/overpass.php --real
 ```
 
 La prueba solo muestra el tamaño de la respuesta, no guarda el JSON. No ejecutarla repetidamente. Si falla por saturación, esperar antes de volver a probar. La ejecución local sin red se ha comprobado con PHP 8.4; la petición real no pudo realizarse por falta de la extensión cURL en ese entorno.
+
+## Descarga y almacenamiento local
+
+Tras aplicar las migraciones con Flyway y exportar las variables de MySQL (véase la sección siguiente), ejecutar una sola vez:
+
+```bash
+php scripts/descargar.php
+```
+
+Requiere PHP con cURL y `pdo_mysql`, y permisos de escritura del usuario local en `storage/`. El comando usa la zona configurada en `OVERPASS_ZONA`, no acepta URLs externas y no está expuesto como endpoint web. Un bloqueo exclusivo en `storage/importacion.lock` evita dos ejecuciones simultáneas del comando. No eliminar ese fichero mientras haya una ejecución activa.
+
+El servicio crea primero una fila en `importaciones` con estado pendiente. Si falla ese registro, no solicita datos a Overpass. Después descarga una respuesta, comprueba con `json_decode` y `JSON_THROW_ON_ERROR` que sea un objeto con un array `elements` y rechaza cualquier propiedad superior `remark` por precaución ante errores parciales. Un array vacío sin error es admisible. La validación de cada cajero y sus coordenadas corresponde al siguiente paso.
+
+El repositorio de ficheros escribe los bytes originales en un temporal del mismo directorio privado y solo reemplaza `storage/cajeros.json` mediante `rename` cuando la escritura completa termina. Si falla la descarga, la validación básica o el reemplazo, se conserva el fichero anterior. El temporal se elimina al terminar. No se guarda el JSON en Git ni se realizan reintentos automáticos.
+
+El repositorio PDO registra el nombre del fichero mediante consultas parametrizadas. La fila permanece pendiente hasta que se procesen y guarden los cajeros en MySQL; los contadores aún están a cero. Si hay un error se intenta marcar la fila como error. Si MySQL falla después de reemplazar el fichero, se conserva el JSON nuevo y se informa del fallo de registro: el sistema de ficheros y la base de datos no comparten una transacción. El nombre fijo corresponde al último JSON almacenado, no a un archivo histórico por importación; las filas antiguas no deben interpretarse como copias de ese fichero. El proceso de importación posterior deberá asociar los datos al registro correspondiente.
+
+Prueba sin red ni base de datos:
+
+```bash
+php pruebas/descarga.php
+```
+
+Usa respuestas y registros sintéticos, pero escribe y reemplaza ficheros temporales reales. Comprueba el éxito, JSON incorrecto, estructura inválida, respuesta parcial, fallo HTTP, fallo de escritura y fallos del registro. En PHP 8.4 se ejecutaron 34 comprobaciones correctamente; también se comprobó la salida de error del comando sin el controlador MySQL y el rechazo de un segundo proceso con el bloqueo ocupado. La descarga real y la ejecución de las consultas en MySQL siguen pendientes de verificar.
 
 ## MySQL y Flyway en desarrollo local
 
