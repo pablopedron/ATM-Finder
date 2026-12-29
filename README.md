@@ -2,7 +2,7 @@
 
 Aplicación web para localizar cajeros automáticos a partir de datos geográficos abiertos de OpenStreetMap. Permitirá consultar los cajeros almacenados en una base de datos, filtrar los resultados y ver su ubicación en un mapa interactivo.
 
-**Estado:** estructura PHP inicial, configuración PDO, primera migración MySQL/Flyway cliente HTTP de Overpass y almacenamiento local con registro de descargas disponibles. La descarga se inicia desde consola; la página todavía no realiza importaciones ni búsquedas en MySQL. La conexión HTTP real está pendiente de verificar. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
+**Estado:** estructura PHP inicial, configuración PDO, primera migración MySQL/Flyway, cliente HTTP de Overpass, almacenamiento local con registro de descargas y procesamiento de cajeros disponibles. La descarga se inicia desde consola; la página todavía no realiza importaciones ni búsquedas en MySQL. La conexión HTTP real está pendiente de verificar. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
 
 ## Alcance
 
@@ -104,7 +104,8 @@ Se conservará el último fichero válido cuando una descarga falle. Las búsque
 - [x] Configurar MySQL, PDO y migraciones Flyway (ejecución integrada pendiente de verificar).
 - [x] Implementar el cliente HTTP de Overpass API (petición real pendiente de verificar).
 - [x] Almacenar el JSON local de forma segura (pruebas locales con datos sintéticos; descarga y registro reales pendientes).
-- [ ] Validar e importar los datos sin duplicados.
+- [x] Leer el JSON local, validar y extraer los datos de cada cajero (pruebas con datos sintéticos).
+- [ ] Importar los datos a MySQL sin duplicados.
 - [ ] Implementar el buscador con filtros y consultas parametrizadas.
 - [ ] Crear la interfaz y el mapa con los resultados filtrados.
 - [ ] Mostrar detalles de los cajeros y fecha de importación.
@@ -173,7 +174,7 @@ php scripts/descargar.php
 
 Requiere PHP con cURL y `pdo_mysql`, y permisos de escritura del usuario local en `storage/`. El comando usa la zona configurada en `OVERPASS_ZONA`, no acepta URLs externas y no está expuesto como endpoint web. Un bloqueo exclusivo en `storage/importacion.lock` evita dos ejecuciones simultáneas del comando. No eliminar ese fichero mientras haya una ejecución activa.
 
-El servicio crea primero una fila en `importaciones` con estado pendiente. Si falla ese registro, no solicita datos a Overpass. Después descarga una respuesta, comprueba con `json_decode` y `JSON_THROW_ON_ERROR` que sea un objeto con un array `elements` y rechaza cualquier propiedad superior `remark` por precaución ante errores parciales. Un array vacío sin error es admisible. La validación de cada cajero y sus coordenadas corresponde al siguiente paso.
+El servicio crea primero una fila en `importaciones` con estado pendiente. Si falla ese registro, no solicita datos a Overpass. Después descarga una respuesta, comprueba con `json_decode` y `JSON_THROW_ON_ERROR` que sea un objeto con un array `elements` y rechaza cualquier propiedad superior `remark` por precaución ante errores parciales. Un array vacío sin error es admisible. La validación de cada cajero y sus coordenadas se realiza posteriormente con el procesador local.
 
 El repositorio de ficheros escribe los bytes originales en un temporal del mismo directorio privado y solo reemplaza `storage/cajeros.json` mediante `rename` cuando la escritura completa termina. Si falla la descarga, la validación básica o el reemplazo, se conserva el fichero anterior. El temporal se elimina al terminar. No se guarda el JSON en Git ni se realizan reintentos automáticos.
 
@@ -186,6 +187,36 @@ php pruebas/descarga.php
 ```
 
 Usa respuestas y registros sintéticos, pero escribe y reemplaza ficheros temporales reales. Comprueba el éxito, JSON incorrecto, estructura inválida, respuesta parcial, fallo HTTP, fallo de escritura y fallos del registro. En PHP 8.4 se ejecutaron 34 comprobaciones correctamente; también se comprobó la salida de error del comando sin el controlador MySQL y el rechazo de un segundo proceso con el bloqueo ocupado. La descarga real y la ejecución de las consultas en MySQL siguen pendientes de verificar.
+
+## Procesamiento del fichero JSON
+
+Una vez descargado el fichero, se puede comprobar su contenido sin conectarse a Overpass ni a MySQL:
+
+```bash
+php scripts/procesar.php
+```
+
+El comando usa la ruta privada configurada, no acepta rutas externas y no modifica el fichero ni la base de datos. El repositorio de ficheros lee hasta 2 MiB y rechaza ficheros ausentes, ilegibles o mayores que ese límite. El procesador necesita PHP de 64 bits para conservar los identificadores OSM como enteros sin perder precisión.
+
+`src/Servicios/ProcesadorCajeros.php` recibe el JSON como texto y devuelve un array con `cajeros`, `procesados` (total de elementos) y `omitidos` (elementos rechazados). Una respuesta con JSON incorrecto, sin array `elements` o con `remark` produce una excepción; un array vacío es válido. Cada objeto debe tener tipo node, way o relation, un identificador entero positivo y la etiqueta amenity=atm. Se rechazan coordenadas ausentes, no numéricas, infinitas o fuera de los límites geográficos.
+
+Los nodos usan lat/lon directamente; las vías y relaciones usan lat/lon de center. Este centro es representativo y no garantiza la posición exacta del cajero. Los campos de salida coinciden con las columnas de la tabla cajeros, excepto los identificadores internos que se asignarán al importar.
+
+| Etiqueta OSM | Campo normalizado |
+| --- | --- |
+| operator | operador |
+| addr:full, o componentes addr:street / addr:place, addr:housenumber, addr:postcode y addr:city | direccion |
+| wheelchair | accesibilidad |
+| fee | comision |
+| opening_hours | horario |
+
+Se mantienen los textos publicados por OSM sin interpretarlos como datos verificados. Los textos ausentes, vacíos o inválidos (incluidos los que superan la longitud admitida) pasan a NULL. No se inventan direcciones ni se deducen comisiones u horarios. Los textos se escaparán al presentarlos en HTML o en el mapa. Las claves tipo_osm e id_osm se conservan; el procesador no elimina duplicados, tarea que corresponde a la importación con la restricción UNIQUE. Tampoco se registran todavía los contadores en MySQL.
+
+```bash
+php pruebas/procesamiento.php
+```
+
+Las 21 comprobaciones locales con PHP 8.4 verifican lectura real, estructura JSON, los tres tipos OSM, coordenadas, campos desconocidos, recuentos, claves compuestas y errores del fichero con datos sintéticos. También se verificaron tres ejecuciones del comando: fichero ausente (salida 1), fichero sintético válido con un elemento omitido (salida 0) y JSON incorrecto (salida 1). No se realizó una nueva descarga real ni se importaron filas.
 
 ## MySQL y Flyway en desarrollo local
 

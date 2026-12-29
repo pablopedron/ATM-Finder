@@ -12,6 +12,19 @@ class RepositorioFicheros
         return is_file($this->rutaJson) && is_readable($this->rutaJson);
     }
 
+    public function leer(): string
+    {
+        if (!$this->hayFicheroLocal()) {
+            throw new RuntimeException('No hay un fichero local legible de cajeros.');
+        }
+        $limite = 2 * 1024 * 1024;
+        $json = @file_get_contents($this->rutaJson, false, null, 0, $limite + 1);
+        if ($json === false || strlen($json) > $limite) {
+            throw new RuntimeException('No se pudo leer el JSON local o supera 2 MiB.');
+        }
+        return $json;
+    }
+
     public function guardar(string $json): string
     {
         $directorio = realpath(dirname($this->rutaJson));
