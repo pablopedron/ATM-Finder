@@ -7,6 +7,11 @@ class RepositorioFicheros
     {
     }
 
+    public function nombre(): string
+    {
+        return basename($this->rutaJson);
+    }
+
     public function hayFicheroLocal(): bool
     {
         return is_file($this->rutaJson) && is_readable($this->rutaJson);

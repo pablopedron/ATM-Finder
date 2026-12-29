@@ -2,7 +2,7 @@
 
 Aplicación web para localizar cajeros automáticos a partir de datos geográficos abiertos de OpenStreetMap. Permitirá consultar los cajeros almacenados en una base de datos, filtrar los resultados y ver su ubicación en un mapa interactivo.
 
-**Estado:** estructura PHP inicial, configuración PDO, primera migración MySQL/Flyway, cliente HTTP de Overpass, almacenamiento local con registro de descargas y procesamiento de cajeros disponibles. La descarga se inicia desde consola; la página todavía no realiza importaciones ni búsquedas en MySQL. La conexión HTTP real está pendiente de verificar. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
+**Estado:** estructura PHP inicial, configuración PDO, primera migración MySQL/Flyway, cliente HTTP de Overpass, almacenamiento local, procesamiento e importación transaccional de cajeros mediante PDO disponibles desde consola. La página todavía no realiza importaciones ni búsquedas en MySQL. La conexión HTTP real está pendiente de verificar. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
 
 ## Alcance
 
@@ -105,7 +105,7 @@ Se conservará el último fichero válido cuando una descarga falle. Las búsque
 - [x] Implementar el cliente HTTP de Overpass API (petición real pendiente de verificar).
 - [x] Almacenar el JSON local de forma segura (pruebas locales con datos sintéticos; descarga y registro reales pendientes).
 - [x] Leer el JSON local, validar y extraer los datos de cada cajero (pruebas con datos sintéticos).
-- [ ] Importar los datos a MySQL sin duplicados.
+- [x] Importar los datos a MySQL sin duplicados (pruebas de lógica y llamadas PDO; ejecución real pendiente).
 - [ ] Implementar el buscador con filtros y consultas parametrizadas.
 - [ ] Crear la interfaz y el mapa con los resultados filtrados.
 - [ ] Mostrar detalles de los cajeros y fecha de importación.
@@ -132,7 +132,7 @@ Pruebas de la estructura (sin base de datos ni acceso a Internet):
 php pruebas/estructura.php
 ```
 
-Las pruebas comprueban los estados de fichero presente y ausente con datos sintéticos temporales. Las instrucciones de importación se añadirán cuando esté implementada.
+Las pruebas comprueban los estados de fichero presente y ausente con datos sintéticos temporales. Las instrucciones de importación desde consola se encuentran más abajo.
 
 ## Cliente HTTP de Overpass
 
@@ -178,7 +178,7 @@ El servicio crea primero una fila en `importaciones` con estado pendiente. Si fa
 
 El repositorio de ficheros escribe los bytes originales en un temporal del mismo directorio privado y solo reemplaza `storage/cajeros.json` mediante `rename` cuando la escritura completa termina. Si falla la descarga, la validación básica o el reemplazo, se conserva el fichero anterior. El temporal se elimina al terminar. No se guarda el JSON en Git ni se realizan reintentos automáticos.
 
-El repositorio PDO registra el nombre del fichero mediante consultas parametrizadas. La fila permanece pendiente hasta que se procesen y guarden los cajeros en MySQL; los contadores aún están a cero. Si hay un error se intenta marcar la fila como error. Si MySQL falla después de reemplazar el fichero, se conserva el JSON nuevo y se informa del fallo de registro: el sistema de ficheros y la base de datos no comparten una transacción. El nombre fijo corresponde al último JSON almacenado, no a un archivo histórico por importación; las filas antiguas no deben interpretarse como copias de ese fichero. El proceso de importación posterior deberá asociar los datos al registro correspondiente.
+El repositorio PDO registra el nombre del fichero mediante consultas parametrizadas. La fila permanece pendiente hasta que se procesen y guarden los cajeros en MySQL; los contadores aún están a cero. Si hay un error se intenta marcar la fila como error. Si MySQL falla después de reemplazar el fichero, se conserva el JSON nuevo y se informa del fallo de registro: el sistema de ficheros y la base de datos no comparten una transacción. El nombre fijo corresponde al último JSON almacenado, no a un archivo histórico por importación; las filas antiguas no deben interpretarse como copias de ese fichero. El comando de importación combinado reutiliza el registro de la descarga de esa misma ejecución; una importación del fichero existente crea su propio registro.
 
 Prueba sin red ni base de datos:
 
@@ -210,13 +210,53 @@ Los nodos usan lat/lon directamente; las vías y relaciones usan lat/lon de cent
 | fee | comision |
 | opening_hours | horario |
 
-Se mantienen los textos publicados por OSM sin interpretarlos como datos verificados. Los textos ausentes, vacíos o inválidos (incluidos los que superan la longitud admitida) pasan a NULL. No se inventan direcciones ni se deducen comisiones u horarios. Los textos se escaparán al presentarlos en HTML o en el mapa. Las claves tipo_osm e id_osm se conservan; el procesador no elimina duplicados, tarea que corresponde a la importación con la restricción UNIQUE. Tampoco se registran todavía los contadores en MySQL.
+Se mantienen los textos publicados por OSM sin interpretarlos como datos verificados. Los textos ausentes, vacíos o inválidos (incluidos los que superan la longitud admitida) pasan a NULL. No se inventan direcciones ni se deducen comisiones u horarios. Los textos se escaparán al presentarlos en HTML o en el mapa. Las claves tipo_osm e id_osm se conservan; el procesador no elimina duplicados, tarea que corresponde a la importación con la restricción UNIQUE. El comando de procesamiento por sí solo no registra contadores en MySQL; el servicio de importación sí lo hace.
 
 ```bash
 php pruebas/procesamiento.php
 ```
 
 Las 21 comprobaciones locales con PHP 8.4 verifican lectura real, estructura JSON, los tres tipos OSM, coordenadas, campos desconocidos, recuentos, claves compuestas y errores del fichero con datos sintéticos. También se verificaron tres ejecuciones del comando: fichero ausente (salida 1), fichero sintético válido con un elemento omitido (salida 0) y JSON incorrecto (salida 1). No se realizó una nueva descarga real ni se importaron filas.
+
+## Importación a MySQL
+
+Una vez aplicadas las migraciones y exportadas las variables de entorno, se puede importar el fichero local sin solicitar datos a Overpass:
+
+```bash
+php scripts/importar.php
+```
+
+Para descargar una vez y después importar, usar:
+
+```bash
+php scripts/importar.php --descargar
+```
+
+Ambas opciones mantienen el bloqueo exclusivo de importación mientras leen o reemplazan el JSON y escriben en MySQL. La segunda reutiliza el ID devuelto por esa descarga; la primera crea un registro nuevo para el fichero local. No se reutiliza el último registro pendiente de otra ejecución, porque el nombre fijo del fichero no identifica su contenido histórico. Las descargas independientes siguen siendo registros pendientes de importación y no se reclasifican automáticamente. No hay peticiones repetitivas ni endpoint de escritura web.
+
+El servicio lee y procesa el JSON y agrupa los cajeros por tipo e ID OSM. Si un mismo objeto aparece varias veces en la respuesta, conserva el último válido. El repositorio de cajeros prepara una sola sentencia INSERT con ON DUPLICATE KEY UPDATE (alias de fila de MySQL 8.4) y ejecuta sus parámetros por cada objeto distinto. La restricción UNIQUE de V1 permite actualizar los datos y la clave foránea de la última importación sin duplicar la fila. Las etiquetas desconocidas se guardan como NULL, incluso al actualizar. No se eliminan cajeros que no aparezcan en la descarga: puede tratarse de una zona diferente, una respuesta vacía o datos incompletos.
+
+Los cajeros y el cierre correcto del registro se guardan en la misma transacción InnoDB. Si falla la escritura o el cierre, se intenta revertir la transacción y registrar el estado error fuera de ella. Si no se puede confirmar la reversión o registrar el estado, el comando informa del fallo; se debe revisar MySQL antes de repetir. No se borra el JSON al fallar la importación. Las operaciones del fichero y MySQL no son una única transacción.
+
+- Procesados: total de elementos del JSON.
+- Guardados: número de objetos distintos válidos insertados o actualizados, no el número de filas afectadas que devuelve MySQL.
+- Omitidos: elementos inválidos o repeticiones dentro del fichero (procesados menos guardados).
+
+Prueba de lógica sin MySQL ni red:
+
+```bash
+php pruebas/importacion.php
+```
+
+En PHP 8.4 se superaron 18 comprobaciones de contadores, parámetros, clave compuesta, fichero intacto y llamadas de transacción y gestión de fallos con un doble PDO y datos sintéticos. No ejecuta SQL real. También se comprobó la validación de argumentos del comando.
+
+Prueba de integración opcional: preparar una base local desechable llamada atm_finder_pruebas, con las migraciones aplicadas por Flyway y ambas tablas vacías. Usar una configuración y volumen de Compose independientes de los datos normales. Exportar las variables de conexión de esa base y ejecutar:
+
+```bash
+php pruebas/importacion_mysql.php
+```
+
+Comprueba inserción, actualización sin duplicados, conservación del identificador interno, valores NULL, contadores y reversión. Deja datos sintéticos en la base de pruebas y no borra tablas ni registros existentes; solo admite una base de pruebas vacía. Esta prueba no pudo conectarse en el entorno de desarrollo por falta de pdo_mysql y MySQL. No hay una verificación real de la deduplicación SQL ni de Flyway todavía.
 
 ## MySQL y Flyway en desarrollo local
 
