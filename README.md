@@ -2,7 +2,7 @@
 
 Aplicación web para localizar cajeros automáticos a partir de datos geográficos abiertos de OpenStreetMap. Permitirá consultar los cajeros almacenados en una base de datos, filtrar los resultados y ver su ubicación en un mapa interactivo.
 
-**Estado:** estructura PHP inicial, configuración PDO, primera migración MySQL/Flyway, cliente HTTP de Overpass, almacenamiento local, procesamiento e importación transaccional de cajeros mediante PDO disponibles desde consola. La página todavía no realiza importaciones ni búsquedas en MySQL. La conexión HTTP real está pendiente de verificar. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
+**Estado:** estructura PHP inicial, configuración PDO, primera migración MySQL/Flyway, cliente HTTP de Overpass, almacenamiento local, procesamiento e importación transaccional de cajeros mediante PDO disponibles desde consola. El repositorio PDO permite buscar, filtrar, ordenar y paginar los cajeros; la página todavía no realiza importaciones ni búsquedas en MySQL. La conexión HTTP real está pendiente de verificar. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
 
 ## Alcance
 
@@ -106,7 +106,8 @@ Se conservará el último fichero válido cuando una descarga falle. Las búsque
 - [x] Almacenar el JSON local de forma segura (pruebas locales con datos sintéticos; descarga y registro reales pendientes).
 - [x] Leer el JSON local, validar y extraer los datos de cada cajero (pruebas con datos sintéticos).
 - [x] Importar los datos a MySQL sin duplicados (pruebas de lógica y llamadas PDO; ejecución real pendiente).
-- [ ] Implementar el buscador con filtros y consultas parametrizadas.
+- [x] Preparar las consultas PDO de búsqueda, filtros, orden y paginación (pruebas locales de llamadas PDO; ejecución real pendiente).
+- [ ] Conectar el controlador y el formulario web al repositorio de búsqueda.
 - [ ] Crear la interfaz y el mapa con los resultados filtrados.
 - [ ] Mostrar detalles de los cajeros y fecha de importación.
 - [ ] Probar errores, deduplicación, filtros y funcionamiento integrado.
@@ -257,6 +258,47 @@ php pruebas/importacion_mysql.php
 ```
 
 Comprueba inserción, actualización sin duplicados, conservación del identificador interno, valores NULL, contadores y reversión. Deja datos sintéticos en la base de pruebas y no borra tablas ni registros existentes; solo admite una base de pruebas vacía. Esta prueba no pudo conectarse en el entorno de desarrollo por falta de pdo_mysql y MySQL. No hay una verificación real de la deduplicación SQL ni de Flyway todavía.
+
+## Consultas de búsqueda
+
+El método `RepositorioCajeros::buscar($filtros, $orden, $pagina, $porPagina)` consulta MySQL sin descargar datos ni leer el JSON. Devuelve las claves `cajeros` (filas de la página), `total` (recuento de todos los resultados filtrados), `pagina` y `por_pagina`. No genera HTML.
+
+| Filtro | Valores admitidos |
+| --- | --- |
+| operador | Texto parcial del operador |
+| direccion | Texto parcial de la dirección disponible |
+| accesibilidad | yes, no, limited, desconocido |
+| comision | yes, no, desconocido |
+
+Los filtros vacíos se ignoran y los demás se combinan con AND. Los textos se limitan a 120 caracteres Unicode sin caracteres de control; se escapan los comodines de LIKE para buscar texto literal. Los filtros de accesibilidad y comisión comparan las etiquetas de OSM, no verifican servicios ni tarifas bancarias reales. Desconocido selecciona únicamente NULL; otros valores originales no reconocidos se conservan y aparecen en búsquedas sin ese filtro. Buscar por dirección no incluye geocodificación: solo busca los textos almacenados.
+
+El orden admite operador (predeterminado), direccion y recientes (ID de la última importación en orden descendente, no fecha de verificación). Las dos primeras opciones dejan los NULL al final. El identificador interno desempata el orden de forma estable. La página comienza en 1, se permiten hasta 1000000 páginas y entre 1 y 100 filas por página (20 por defecto). Los filtros y límites son parámetros; los nombres de columnas y las expresiones ORDER BY provienen de listas cerradas. Las consultas de recuento y listado comparten condiciones; si hay una importación concurrente, ambos resultados pueden diferir temporalmente.
+
+Ejemplo de uso desde código PHP con una conexión PDO ya configurada:
+
+```php
+$repositorio = new RepositorioCajeros($conexion);
+$resultado = $repositorio->buscar(
+    ['operador' => 'Demo', 'accesibilidad' => 'yes'],
+    'operador',
+    1,
+    20
+);
+```
+
+Prueba local sin red ni MySQL:
+
+```bash
+php pruebas/busqueda.php
+```
+
+En PHP 8.4 se superaron 23 comprobaciones con un doble PDO: filtros, parámetros, orden, paginación, rechazo de entradas inválidas y propagación de errores. No se ejecuta SQL real. Para verificar también las consultas contra MySQL, preparar una base desechable vacía llamada atm_finder_pruebas con Flyway y exportar su configuración:
+
+```bash
+php pruebas/busqueda_mysql.php
+```
+
+Esta prueba inserta tres cajeros sintéticos dentro de una transacción y revierte sus filas al terminar; no modifica tablas ni usa Overpass. No se debe ejecutar sobre una base de uso normal. La ejecución real sigue pendiente por falta de pdo_mysql y MySQL en el entorno de desarrollo.
 
 ## MySQL y Flyway en desarrollo local
 
