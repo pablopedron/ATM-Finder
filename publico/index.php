@@ -22,6 +22,8 @@ if ($metodo !== 'GET' && $metodo !== 'HEAD') {
 
 $raiz = dirname(__DIR__);
 $ajustes = require $raiz . '/configuracion/ajustes.php';
+require $raiz . '/configuracion/conexion.php';
+require $raiz . '/src/Repositorios/RepositorioCajeros.php';
 require $raiz . '/src/Repositorios/RepositorioFicheros.php';
 require $raiz . '/src/Servicios/ServicioCajeros.php';
 require $raiz . '/src/Controladores/ControladorCajeros.php';
@@ -29,4 +31,4 @@ require $raiz . '/src/Controladores/ControladorCajeros.php';
 $repositorio = new RepositorioFicheros($ajustes['ruta_json']);
 $servicio = new ServicioCajeros($repositorio);
 $controlador = new ControladorCajeros($servicio);
-$controlador->mostrarInicio();
+$controlador->mostrarInicio($_GET);

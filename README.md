@@ -2,7 +2,7 @@
 
 Aplicación web para localizar cajeros automáticos a partir de datos geográficos abiertos de OpenStreetMap. Permitirá consultar los cajeros almacenados en una base de datos, filtrar los resultados y ver su ubicación en un mapa interactivo.
 
-**Estado:** estructura PHP inicial, configuración PDO, primera migración MySQL/Flyway, cliente HTTP de Overpass, almacenamiento local, procesamiento e importación transaccional de cajeros mediante PDO disponibles desde consola. El repositorio PDO permite buscar, filtrar, ordenar y paginar los cajeros; la página todavía no realiza importaciones ni búsquedas en MySQL. La conexión HTTP real está pendiente de verificar. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
+**Estado:** estructura PHP inicial, configuración PDO, primera migración MySQL/Flyway, cliente HTTP de Overpass, almacenamiento local, procesamiento e importación transaccional de cajeros mediante PDO disponibles desde consola. La página incorpora un formulario GET conectado al repositorio PDO de búsqueda, con filtros, ordenación y paginación. La importación sigue disponible solo desde consola; el mapa y el diseño CSS están pendientes. La conexión HTTP real está pendiente de verificar. La ejecución integrada de MySQL y Flyway está pendiente de verificar.
 
 ## Alcance
 
@@ -107,7 +107,7 @@ Se conservará el último fichero válido cuando una descarga falle. Las búsque
 - [x] Leer el JSON local, validar y extraer los datos de cada cajero (pruebas con datos sintéticos).
 - [x] Importar los datos a MySQL sin duplicados (pruebas de lógica y llamadas PDO; ejecución real pendiente).
 - [x] Preparar las consultas PDO de búsqueda, filtros, orden y paginación (pruebas locales de llamadas PDO; ejecución real pendiente).
-- [ ] Conectar el controlador y el formulario web al repositorio de búsqueda.
+- [x] Conectar el controlador y el formulario web al repositorio de búsqueda (pruebas con datos sintéticos; MySQL real pendiente).
 - [ ] Crear la interfaz y el mapa con los resultados filtrados.
 - [ ] Mostrar detalles de los cajeros y fecha de importación.
 - [ ] Probar errores, deduplicación, filtros y funcionamiento integrado.
@@ -123,9 +123,9 @@ php -S 127.0.0.1:8000 -t publico
 
 Abrir http://127.0.0.1:8000/ en el navegador. El servidor integrado de PHP es solo para desarrollo local; no exponerlo a Internet. Configurar siempre `publico/` como raíz web. La configuración, el código interno y `storage/` permanecen fuera de ella.
 
-El punto de entrada `publico/index.php` crea el repositorio de ficheros, el servicio y el controlador. El controlador carga la vista con el estado del fichero local. Por ahora admite GET y HEAD, sin acciones de escritura. Detectar un fichero existente no implica que su contenido sea válido.
+El punto de entrada `publico/index.php` crea el repositorio de ficheros, el servicio y el controlador. El controlador valida los filtros, solicita los resultados al repositorio PDO y carga la vista con el listado y el estado del fichero local. Admite GET y HEAD, sin acciones de escritura. Detectar un fichero existente no implica que su contenido sea válido.
 
-`configuracion/ajustes.php` define la ruta privada del JSON y la zona geográfica para Overpass. Git conserva la carpeta `storage/` vacía e ignora sus ficheros locales. La plantilla `.env.example` define variables para MySQL sin contraseñas. PHP lee las variables del entorno, no el fichero directamente; la conexión se utiliza desde el comando de descarga.
+`configuracion/ajustes.php` define la ruta privada del JSON y la zona geográfica para Overpass. Git conserva la carpeta `storage/` vacía e ignora sus ficheros locales. La plantilla `.env.example` define variables para MySQL sin contraseñas. PHP lee las variables del entorno, no el fichero directamente; la conexión se utiliza tanto desde los comandos como desde el buscador web.
 
 Pruebas de la estructura (sin base de datos ni acceso a Internet):
 
@@ -300,6 +300,20 @@ php pruebas/busqueda_mysql.php
 
 Esta prueba inserta tres cajeros sintéticos dentro de una transacción y revierte sus filas al terminar; no modifica tablas ni usa Overpass. No se debe ejecutar sobre una base de uso normal. La ejecución real sigue pendiente por falta de pdo_mysql y MySQL en el entorno de desarrollo.
 
+## Buscador web
+
+Con MySQL preparado mediante Flyway y las variables de entorno exportadas, iniciar el servidor PHP con la raíz pública indicada anteriormente. El formulario GET permite buscar por entidad y dirección (texto parcial), accesibilidad y comisión según las etiquetas OSM, y ordenar por entidad, dirección o última importación. No consulta Overpass ni importa datos. Ejemplo: `/?operador=Demo&accesibilidad=yes&pagina=1`.
+
+El controlador valida textos de hasta 120 caracteres Unicode sin caracteres de control, opciones de listas cerradas y página entera entre 1 y 1000000 antes de abrir la conexión. Ante una entrada inválida devuelve HTTP 400, muestra un mensaje y restablece los filtros. Los errores de configuración o PDO devuelven HTTP 503 sin mostrar detalles internos. Si la consulta devuelve cero filas, se muestra un estado vacío distinto de un fallo de conexión.
+
+La vista muestra hasta 20 resultados de MySQL por página, conserva los filtros en los enlaces de navegación, traduce etiquetas conocidas y muestra como desconocidos los valores NULL. No geocodifica lugares ni verifica comisiones o accesibilidad. Los textos y las URL se escapan con `htmlspecialchars`; el repositorio conserva sus consultas preparadas. El mapa, CSS y la acción de importación web se incorporarán posteriormente.
+
+```bash
+php pruebas/controlador.php
+```
+
+En PHP 8.4 se superaron 18 comprobaciones del controlador y la vista mediante un repositorio de prueba con datos sintéticos: validación, escape HTML, selección, paginación, estados vacíos y fallos PDO. También se comprobó el servidor PHP mediante peticiones HTTP locales GET/HEAD (503 sin controlador MySQL), entradas inválidas (400), POST rechazado (405) y ruta interna no publicada (404). No se ha comprobado una búsqueda con filas reales de MySQL ni se han ejecutado Flyway o Overpass en esta prueba.
+
 ## MySQL y Flyway en desarrollo local
 
 Requiere Docker Compose v2 y PHP con la extensión `pdo_mysql` para conectar desde el ordenador. Desde la raíz, en una terminal Bash:
@@ -329,7 +343,7 @@ php pruebas/base_datos.php --integracion
 php -S 127.0.0.1:8000 -t publico
 ```
 
-`configuracion/conexion.php` crea una conexión PDO cuando se solicita, con excepciones, UTF-8 y consultas preparadas nativas. La página inicial todavía no necesita conectarse. Las pruebas sin MySQL se ejecutan con `php pruebas/base_datos.php` y validan la configuración con valores sintéticos. La opción de integración comprueba las tablas y el historial mediante una consulta parametrizada; requiere que Flyway haya terminado.
+`configuracion/conexion.php` crea una conexión PDO cuando se solicita, con excepciones, UTF-8 y consultas preparadas nativas. La página inicial necesita la conexión para consultar los cajeros; si falla, muestra un mensaje controlado con HTTP 503. Las pruebas sin MySQL se ejecutan con `php pruebas/base_datos.php` y validan la configuración con valores sintéticos. La opción de integración comprueba las tablas y el historial mediante una consulta parametrizada; requiere que Flyway haya terminado.
 
 Para detener los contenedores: `docker compose down`. El volumen conserva los datos; no usar `down -v` salvo que se quiera borrarlos. No se han ejecutado MySQL ni Flyway en el entorno de este avance.
 
